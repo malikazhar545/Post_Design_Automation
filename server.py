@@ -2820,6 +2820,24 @@ def build_design_message(company, designs, outputs=None, already=()):
                 o.setdefault("name", f"Carousel {d['carousel']} Slide {d['slide']} (4:5)")
             else:
                 o.setdefault("name", f"{platform}Post {posts} (4:5)")
+        if d.get("molen_visual"):  # Molen month: client ki VISUAL DESCRIPTION hi design ka hukum hai
+            if d.get("character"):
+                ch = d["character"]
+                lines.append(CFG["character_note"].format(n=file_no(ch["file"], fresh=True), name=ch["name"]))
+            for who_, photo in d.get("people") or []:
+                lines.append(CFG["person_photo_note"].format(n=file_no(photo, fresh=True), name=who_))
+            logo, white = Path(CFG.get("molen_logo") or ""), Path(CFG.get("molen_logo_white") or "")
+            if white.is_file():
+                lines.append(f"Uploaded file {file_no(white)} is the OFFICIAL WHITE Molen logo — use it exactly on green "
+                             "or charcoal backgrounds. Never redraw it.")
+            if logo.is_file():  # asli logo har post ke saath (D:\Molen Tax Assets\Logo)
+                lines.append(f"Uploaded file {file_no(logo)} is the OFFICIAL Molen & Associates logo — copy it exactly "
+                             "(on green or charcoal backgrounds use the same logo in white). Never redraw it.")
+            lines.append(CFG["molen_visual_note"] + "\n" + d["molen_visual"] + "\nEND OF VISUAL DESCRIPTION")
+            if CFG.get("molen_brand_note"):
+                lines.append(CFG["molen_brand_note"])
+            blocks.append(f"{o['name']}:\n" + "\n".join(lines))
+            continue
         if d.get("before_after") and d["image_path"]:
             # before/after: dono asal photos zaroori, label chhota (bara heading nahi)
             if d["before_after"] == "pair":
@@ -2848,6 +2866,9 @@ def build_design_message(company, designs, outputs=None, already=()):
         if d.get("character"):  # company ka mascot (Molen: Scout) -> wahi character, AI ka naya nahi
             ch = d["character"]
             lines.append(CFG["character_note"].format(n=file_no(ch["file"], fresh=True), name=ch["name"]))
+        if d.get("people") and not d["image_path"]:  # team member ka naam -> us ki asli photo (Molen team)
+            for who_, photo in d["people"]:
+                lines.append(CFG["person_photo_note"].format(n=file_no(photo, fresh=True), name=who_))
         if d.get("product_path"):
             lines.append(CFG["product_photo_note"].format(n=file_no(d["product_path"], fresh=True)))
             lines.append("Use ONLY the product attached to THIS message. Do not combine it with products from earlier messages or style references.")
@@ -3243,6 +3264,8 @@ async def generate_and_download(waseem, cid, company, designs, out_dir, summary)
                 continue  # product wali post / before-after comparison: apni photos ke saath alag message
             elif o["type"] == "story":
                 continue  # story hamesha akeli, apne alag message mein (9:16)
+            elif d.get("molen_visual"):
+                continue  # Molen: har post apne message mein (batch mein Post 2/3 par Post 1 dohrata tha)
             else:
                 key = "posts"
             kinds.setdefault(key, []).append(o)
@@ -4107,7 +4130,8 @@ async def ocr_text_problems(outs):
         own = text_coverage(o["d"]["content"], seen)
         other = max(((text_coverage(x["d"]["content"], seen), x) for x in have if x is not o
                      and _words(x["d"]["content"]) != _words(o["d"]["content"])), default=(0, None), key=lambda t: t[0])
-        if other[0] >= 0.8 and own < 0.5:
+        # Molen 4 Dec: OCR ne "KATELAN" nahi parha -> 0.75; apna text na ke barabar ho to 0.7 kaafi
+        if (other[0] >= 0.8 and own < 0.5) or (other[0] >= 0.7 and own < 0.25):
             found.append((o, f"this image shows the text of {other[1]['name']} instead of its own — "
                              f"make it with exactly this text: {o['d']['content'][:300]}"))
         # 'text missing' akela faisla nahi: fancy font (Freshape italic) par OCR kachra parhta hai
@@ -4384,6 +4408,10 @@ async def process_doc(tab_id, doc_id, company, terms, out_dir, summary, prepared
             chars = company_characters(company, d["content"])
             if chars:
                 d["character"] = chars[0]
+            people = company_people(company, f"{d.get('section') or ''}\n{d['label']}\n{d['content']}")
+            if people:
+                d["people"] = people[:3]
+                log(f"  Design {n}: team photo saath jayegi — {', '.join(x[0] for x in people[:3])}")
                 log(f"  Design {n}: {chars[0]['name']} ki asal image saath jayegi ({chars[0]['file'].name})")
             if d.get("brief") and not d.get("image_path") and not d.get("skip"):
                 links = [x for x in d.get("ref_links") or [] if not SOCIAL_RE.search(x)][:2]
@@ -4871,6 +4899,9 @@ async def run_all(only=None, only_post=None):
                 log(f"[{i}/{total}] Pehle ho chuki: {title} — skip")
                 continue
             company, terms = company_from_title(title), search_terms(title)
+            if CFG.get("molen_tab_only", True) and re.search(r"molen", title, re.I) and re.search(r"month", title, re.I):
+                log(f"[{i}/{total}] {folder_of(title)}: Molen ka poora mahina — sidebar 'Molen' tab se banta hai (yahan skip)")
+                continue
             alias = company_alias(company)
             if alias:  # file ek naam ki, chat/branding doosri company ki (Ficus Financial -> Beyond the Budget)
                 log(f"  (alias: '{company}' ki file -> '{alias}' ki chat)")
@@ -5029,6 +5060,309 @@ async def run_all(only=None, only_post=None):
         HUB.designer_busy = False
         if not only and not only_post:
             clear_run_marker()  # kaam poora / normal band -> agli dafa khud start nahi
+        HUB.running = False
+        HUB.run_task = None
+        HUB.pause_requested = HUB.paused = False
+        HUB.pause_started = None
+        HUB.pause_signal.clear()
+        HUB.resume_signal.set()
+        await HUB.publish_status()
+
+
+# --------------------------------------------------------------- Molen ----
+# Molen Tax: har mahine EK doc mein poora mahina (date headers, TOPIC, IMAGE / ASSET LINK, VISUAL DESCRIPTION,
+# CAPTION). Sidebar "Molen" tab: har 3 posts ka set NAYI chat mein, Visual Description poori ChatGPT tak,
+# team members ki asli photos (D:\Molen Tax Assets\Team Photos), Scout mascot, OCR QA.
+# Downloads\Molen\<Month Year>\<DD Month Year - topic>.png
+MOLEN_FILE = OUT_ROOT / "molen_month.json"
+MOLEN_DATE_RE = re.compile(r"^\W*(\d{1,2})(?:ST|ND|RD|TH)\s+([A-Z]+)\s+(\d{4})\W*$", re.I)
+MOLEN_FIELD_RE = re.compile(r"^\W*(TOPIC|IMAGE\s*/\s*ASSET LINKS?|VISUAL DESCRIPTION|CAPTION|HASHTAGS)\W*:\W*(.*)$", re.I)
+
+
+def load_molen():
+    try:
+        return json.loads(MOLEN_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        return {"months": {}}
+
+
+def save_molen(data):
+    OUT_ROOT.mkdir(parents=True, exist_ok=True)
+    MOLEN_FILE.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def parse_molen_month(lines):
+    """Doc lines -> [{date, day, month, year, topic, links, visual}] (caption / hashtags chhod do)."""
+    posts, cur, field = [], None, None
+    for raw in lines:
+        line = (raw[0] if isinstance(raw, (list, tuple)) else raw).strip().strip("*").strip()
+        if not line:
+            continue
+        m = MOLEN_DATE_RE.match(line)
+        if m:
+            cur = {"date": f"{int(m.group(1))} {m.group(2).title()} {m.group(3)}", "day": int(m.group(1)),
+                   "month": m.group(2).title(), "year": m.group(3), "topic": "", "links": [], "visual": ""}
+            posts.append(cur)
+            field = None
+            continue
+        if cur is None:
+            continue
+        f = MOLEN_FIELD_RE.match(line)
+        if f:
+            field = f.group(1).upper().split()[0]  # TOPIC / IMAGE / VISUAL / CAPTION / HASHTAGS
+            line = f.group(2).strip()
+            if not line:
+                continue
+        if field == "TOPIC":
+            cur["topic"] = (cur["topic"] + " " + line).strip()
+        elif field == "IMAGE":
+            cur["links"] += [u for u in URL_RE.findall(line)]
+            cur["link_note"] = (cur.get("link_note", "") + " " + line).strip()
+        elif field == "VISUAL":
+            cur["visual"] = (cur["visual"] + "\n" + line).strip()
+    return [p for p in posts if p["visual"] or p["topic"]]
+
+
+def molen_print_text(visual):
+    """QA (OCR) ke liye: description mein jo text image par chhapna hai (ALL CAPS hisse + supporting line)."""
+    caps = [c.strip(" .,") for c in re.findall(r"(?<![A-Za-z#])([A-Z0-9][A-Z0-9'’?!&,\-]*(?:\s+[A-Z0-9'’?!&,\-]+)+)", visual)]
+    caps = [c for c in caps if len(c.split()) >= 2 and not re.fullmatch(r"ALL CAPS|ONE", c)]
+    sup = re.findall(r"(?:line(?: below)?|statement|question|headline|text)\s*:\s*([^\n]+?)(?:\.\s+(?:Footer|Molen)|\.?$)",
+                     visual, re.I)
+    return "\n".join(dict.fromkeys(caps + [s.strip() for s in sup]))
+
+
+def company_people(company, text):
+    """config people_refs: {"molen": {"dir": "D:/Molen Tax Assets/Team Photos", "aliases": {"Grace Johnson": "Grace Lopez"}}}
+    -> post ke text mein team member ka naam (poora naam, ya Title-case pehla naam) -> [(naam, photo)]."""
+    out = []
+    for key, cfg in (CFG.get("people_refs") or {}).items():
+        if not norm(key) or norm(key) not in norm(company or ""):
+            continue
+        folder = Path(cfg.get("dir", ""))
+        if not folder.is_dir():
+            log(f"  ⚠ team photos ka folder nahi mila: {folder}")
+            continue
+        photos = {p.stem: p for p in folder.iterdir() if IMAGE_EXT_RE.search(p.name)}
+        names = dict(cfg.get("aliases") or {})
+        firsts = {}
+        for full in photos:
+            firsts.setdefault(full.split()[0], []).append(full)
+        found = []
+        for alias, real in names.items():  # doc ka purana naam (Grace Johnson) -> asli photo (Grace Lopez)
+            if real in photos and re.search(r"\b" + re.escape(alias) + r"\b", text or "", re.I):
+                found.append(real)
+        for full in photos:
+            if re.search(r"\b" + re.escape(full) + r"\b", text or "", re.I):
+                found.append(full)
+        for first, fulls in firsts.items():  # sirf pehla naam: Title-case ("Clark", "Happy Birthday Keda"), ek hi banda
+            if len(fulls) == 1 and (re.search(r"\b" + re.escape(first) + r"\b", text or "")
+                                    or re.search(r"(?:BIRTHDAY|ANNIVERSARY|WELCOME|CONGRATULATIONS?)\W+(?:\w+\W+){0,3}"
+                                                 + re.escape(first.upper()) + r"\b", text or "")):
+                found.append(fulls[0])
+        for full in dict.fromkeys(found):
+            out.append((full, photos[full]))
+    return out
+
+
+def molen_quote_text(visual):
+    """'text 15 MINUTES IN DECEMBER, with 15 MINUTES in green' -> text "15 MINUTES IN DECEMBER", with ...
+    (ChatGPT ne comma headline ka hissa samajh kar chhaap diya tha — 17 Dec)."""
+    return re.sub(r"\b(text|headline|statement|question)\s+([A-Z0-9'’?!&\-]+(?:,?\s+[A-Z0-9'’?!&\-]+)*)(?=[,.]?(?:\s|$))",
+                  r'\1 "\2"', visual)
+
+
+def molen_design(post, company):
+    visual = molen_quote_text(post["visual"])
+    d = new_design("post", post["date"], molen_print_text(visual) or post["topic"])
+    d.update(molen_visual=visual, molen_topic=post["topic"], no_mockups=True)
+    people = company_people(company, post["topic"] + "\n" + visual)
+    # birthday / anniversary: photo sirf us bande ki jis ka din hai (topic mein naam)
+    if people:
+        d["people"] = people[:3]
+    chars = company_characters(company, post["topic"] + "\n" + visual)
+    if chars:
+        d["character"] = chars[0]
+    return d
+
+
+def molen_month_key(posts):
+    p = posts[0]
+    return f"{p['month']} {p['year']}"
+
+
+def molen_file_name(post):
+    topic = re.sub(r"^(Blog Post|Thought Leadership|Client Success)\s*:\s*", "", post["topic"], flags=re.I)
+    topic = re.sub(r'[<>:"/\\|?*]', "", topic).strip()[:70].strip(" .")
+    return f"{post['day']:02d} {post['month']} {post['year']} - {topic}.png"
+
+
+async def find_molen_doc(url=None):
+    tabs = await HUB.call("designer", "list_doc_tabs", timeout=30)
+    if url:
+        m = re.search(r"/document/d/([^/]+)", url)
+        hit = [t for t in tabs if m and m.group(1) in t["url"]]
+        if hit:
+            return hit[0]
+        tab_id = await HUB.call("designer", "open_tab", url=url, active=False)
+        await run_sleep(8)
+        return {"tabId": tab_id, "url": url, "title": "Molen month"}
+    hit = [t for t in tabs if "molen" in t["title"].lower()]
+    if not hit:
+        raise RuntimeError("Designer mein Molen ki doc khuli nahi — doc kholo ya link do")
+    return hit[0]
+
+
+def molen_view():
+    data = load_molen()
+    months = sorted(data["months"].values(), key=lambda m: m.get("at", ""), reverse=True)
+    return {"ok": True, "months": months, "running": bool(HUB.running),
+            "molen_running": bool(HUB.running and str(HUB.current.get("file", "")).startswith("MOLEN "))}
+
+
+def dashboard_molen(do=None, q=None):
+    q = q or {}
+    if do == "molen_start":
+        if HUB.running or (HUB.run_task is not None and not HUB.run_task.done()):
+            return {"ok": False, "message": "Abhi kaam chal raha hai — STOP / khatam hone do, phir Molen START"}
+        HUB.running = True
+        HUB.pause_requested = HUB.paused = False
+        HUB.pause_signal.clear()
+        HUB.resume_signal.set()
+        HUB.run_task = asyncio.create_task(run_molen(q.get("url") or None))
+        return {"ok": True, "message": "Molen month shuru — har 3 posts nayi chat mein"} | molen_view()
+    if do == "molen_redo":
+        data = load_molen()
+        month = data["months"].get(q.get("month", ""))
+        if month:
+            month["posts"].get(q.get("date", ""), {}).pop("status", None)
+            save_molen(data)
+        return {"ok": True, "message": "Agli dafa Molen START par yeh post dobara banegi"} | molen_view()
+    return molen_view()
+
+
+async def molen_instructions(company, doc_text):
+    """Molen ki branding instructions (Wajid) — ek dafa, phir record se (har nayi chat mein wahi)."""
+    data = load_molen()
+    cached = data.get("instructions")
+    if cached and real_instructions(cached):
+        return cached
+    text = await get_instructions_from_wajid(company, search_terms(company), doc_text)
+    if not real_instructions(text):
+        raise RuntimeError("Wajid se Molen ki poori instructions nahi mili")
+    data = load_molen()
+    data["instructions"] = text
+    save_molen(data)
+    return text
+
+
+async def run_molen(url=None):
+    HUB.run_task = asyncio.current_task()
+    HUB.running = True
+    await HUB.publish_status()
+    company = CFG.get("molen_company", "Molen Tax")
+    try:
+        missing = [r.upper() for r in ("designer", "waseem", "wajid") if r not in HUB.clients]
+        if missing:
+            log(f"Molen: yeh profiles connected nahi: {', '.join(missing)}")
+            return
+        tab = await find_molen_doc(url)
+        doc_id = (re.search(r"/document/d/([^/]+)", tab["url"]) or [None, ""])[1]
+        today = datetime.now().strftime("%Y-%m-%d")
+        out_root = OUT_ROOT / today / "Molen month"
+        HUB.designer_busy = True
+        try:
+            lines = await fetch_doc(tab["tabId"], doc_id)
+        finally:
+            HUB.designer_busy = False
+        out_root.mkdir(parents=True, exist_ok=True)
+        (out_root / "doc_text.txt").write_text("\n".join(l for l, _ in lines), encoding="utf-8")
+        posts = parse_molen_month(lines)
+        if not posts:
+            raise RuntimeError("Doc mein date wali posts nahi mili (jaise '1ST DECEMBER 2026')")
+        key = molen_month_key(posts)
+        data = load_molen()
+        month = data["months"].setdefault(key, {"month": key, "posts": {}})
+        month.update(doc=tab["url"], title=tab.get("title"), at=datetime.now().isoformat(timespec="seconds"),
+                     folder=str(Path(CFG.get("final_dir") or (Path.home() / "Downloads")).expanduser() / "Molen" / key),
+                     order=[p["date"] for p in posts])
+        for p in posts:
+            rec = month["posts"].setdefault(p["date"], {})
+            rec.update(topic=p["topic"], visual=p["visual"])
+        save_molen(data)
+        # normal flow yeh doc dobara na banaye
+        state = load_state()
+        state[doc_id] = {"status": "done", "title": tab.get("title", ""), "at": datetime.now().isoformat(),
+                         "note": "Molen tab se banti hai"}
+        save_state(state)
+        clear_progress(doc_id)
+        todo = [p for p in posts if month["posts"][p["date"]].get("status") != "done"]
+        log(f"MOLEN: {key} — {len(posts)} posts, {len(todo)} banengi (3-3 ka set, har set nayi chat)")
+        doc_text = "\n".join(l for l, _ in lines)
+        instructions = await molen_instructions(company, doc_text)
+        waseem = Chat("waseem")
+        final_root = Path(month["folder"])
+        final_root.mkdir(parents=True, exist_ok=True)
+        sets = [todo[i:i + 3] for i in range(0, len(todo), 3)]
+        for n, group in enumerate(sets, 1):
+            if n > 1:
+                await chatgpt_rest(CFG.get("rest_between_files_minutes", 2), "agla Molen set nayi chat mein")
+            names = ", ".join(p["date"] for p in group)
+            HUB.current = {"file": f"MOLEN {key}: set {n}/{len(sets)} ({names})", "company": company,
+                           "i": n, "total": len(sets), "since": time.time()}
+            await HUB.publish_status()
+            log(f"[Molen set {n}/{len(sets)}] {names}")
+            designs = [molen_design(p, company) for p in group]
+            for p, d in zip(group, designs):
+                extra = [f"{x[0]} ki photo" for x in d.get("people", [])] + (["Scout"] if d.get("character") else [])
+                log(f"  {p['date']}: {p['topic'][:70]}" + (f"  [{', '.join(extra)}]" if extra else ""))
+            # har set ka apna NAYA folder (dobara START par purani 'Post 1.png' ghalat date par copy ho gayi thi)
+            set_dir = out_root / f"set {n:02d} {datetime.now():%H%M%S}"
+            set_dir.mkdir(parents=True, exist_ok=True)
+            summary = {"file": f"Molen {key} set {n}", "reels": [], "done": [], "designs": len(designs),
+                       "error": None, "final_override": str(set_dir / "final")}
+            try:
+                cid = await create_waseem_chat(waseem, company, instructions)  # har set NAYI chat
+                await waseem.goto(f"{CHATGPT}/c/{cid}")
+                await generate_and_download(waseem, cid, company, designs, set_dir, summary)
+            except ChatLimit as e:
+                log(f"  ✘ ChatGPT limit: {e} — baqi Molen posts baad mein (Molen START dobara)")
+                break
+            except Exception as e:
+                log(f"  ✘ Molen set {n} nahi bana: {e}")
+                log("    " + " | ".join(traceback.format_exc().strip().splitlines()[-3:]))
+                continue
+            made = {m.group(1): f for f in Path(summary["final_override"]).glob("Post *.*")
+                    if (m := re.fullmatch(r"Post (\d+)", f.stem))}
+            data = load_molen()
+            month = data["months"][key]
+            for k, p in enumerate(group, 1):
+                rec = month["posts"][p["date"]]
+                f = made.get(str(k))
+                if f:
+                    dest = final_root / molen_file_name(p)
+                    shutil.copy(f, dest)
+                    rec.update(status="done", file=str(dest), at=datetime.now().isoformat(timespec="seconds"))
+                    rec.pop("error", None)
+                    log(f"  ✔ {p['date']} -> {dest.name}")
+                else:
+                    why = "; ".join(map(str, summary.get("qa_fail") or summary.get("manual_todo")
+                                        or summary.get("image_fail") or ["image nahi bani"]))[:250]
+                    rec.update(status="error", error=why)
+                    log(f"  ✘ {p['date']} nahi bani — {why}")
+            save_molen(data)
+        data = load_molen()
+        month = data["months"][key]
+        done = sum(r.get("status") == "done" for r in month["posts"].values())
+        log(f"MOLEN KHATAM: {key} — {done}/{len(month['posts'])} bani. Folder: {month['folder']}")
+        notify(f"Molen {key}", f"{done}/{len(month['posts'])} posts bani — {month['folder']}", sticky=False)
+    except Exception as e:
+        log(f"MOLEN ERROR: {e}")
+        traceback.print_exc()
+    finally:
+        HUB.current = {}
+        HUB.queue_view = []
+        HUB.designer_busy = False
         HUB.running = False
         HUB.run_task = None
         HUB.pause_requested = HUB.paused = False
@@ -5445,6 +5779,8 @@ async def http_route(connection, request):
                 docs.append({"file": f, "skip": is_skipped(f),
                              "done": bool(m) and state.get(m.group(1), {}).get("status") == "done"})
             return http_reply(connection, {"docs": docs, "available": True})
+        if path == "/api/molen":
+            return http_reply(connection, dashboard_molen())
         if path == "/api/days":
             return http_reply(connection, dashboard_days())
         if path == "/api/references":
@@ -5459,6 +5795,8 @@ async def http_route(connection, request):
                 return http_reply(connection, {"ok": False, "message": "forbidden"}, status=403)
             if q.get("do") == "save_references":
                 return http_reply(connection, dashboard_references(q.get("company", ""), q.get("paths", "[]")))
+            if q.get("do", "").startswith("molen_"):
+                return http_reply(connection, dashboard_molen(q["do"], q))
             if q.get("do", "").startswith("day_"):
                 return http_reply(connection, dashboard_days(q["do"], q))
             if q.get("do") == "open_folder":

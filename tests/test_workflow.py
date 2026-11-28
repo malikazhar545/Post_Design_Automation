@@ -1858,3 +1858,36 @@ class DayRecordTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertEqual(list(data["jobs"]), [f"thanksgiving {year}"])
         self.assertTrue(r["jobs"][0]["folder"].endswith(f"Thanksgiving {year}"))
+
+
+class MolenMonthTests(unittest.TestCase):
+    DOC = ["MOLEN TAX COMPLETE MONTH", "1ST DECEMBER 2026", "TOPIC: Work Anniversary — Autumn Walters & Katelan Rivera — 1 Year",
+           "IMAGE / ASSET LINK:", "https://molentax.com/autumn-walters/", "VISUAL DESCRIPTION:",
+           "Real photos preferred. Otherwise: large bold green text HAPPY 1 YEAR, AUTUMN & KATELAN, short warm line below.",
+           "CAPTION:", "Two teammates...", "HASHTAGS:", "#Team",
+           "2ND DECEMBER 2026", "TOPIC: Year-End Equipment", "IMAGE / ASSET LINK: Not provided in the sheet.",
+           "VISUAL DESCRIPTION:", "White background. Large bold dark text DON'T BUY A TRUCK FOR THE DEDUCTION. Small supporting line below: A write-off saves a fraction of what you spend. Footer: www.molentax.com.",
+           "CAPTION:", "Every December..."]
+
+    def test_month_doc_parsed_with_visual_direction_not_caption(self):
+        posts = server.parse_molen_month(self.DOC)
+        self.assertEqual([p["date"] for p in posts], ["1 December 2026", "2 December 2026"])
+        self.assertIn("HAPPY 1 YEAR", posts[0]["visual"])
+        self.assertNotIn("Two teammates", posts[0]["visual"])
+        self.assertEqual(posts[0]["links"], ["https://molentax.com/autumn-walters/"])
+        self.assertIn("A write-off saves a fraction of what you spend", server.molen_print_text(posts[1]["visual"]))
+
+    def test_team_member_names_attach_their_photos(self):
+        with work_directory() as tmp:
+            folder = Path(tmp)
+            for n in ("Autumn Walters", "Grace Lopez", "James Ashby", "Audrey Ashby"):
+                (folder / f"{n}.png").write_bytes(b"x")
+            cfg = {"people_refs": {"molen": {"dir": str(folder), "aliases": {"Grace Johnson": "Grace Lopez"}}}}
+            with patch.dict(server.CFG, cfg):
+                got = lambda t: [n for n, _ in server.company_people("Molen Tax", t)]
+                self.assertEqual(got("Grace Johnson Birthday"), ["Grace Lopez"])
+                self.assertEqual(got("HAPPY BIRTHDAY JAMES"), ["James Ashby"])
+                self.assertEqual(got("Work Anniversary — Autumn"), ["Autumn Walters"])
+                self.assertEqual(got("a grace period for taxes"), [])
+                self.assertEqual(got("Grace Johnson Birthday"), got("Grace Johnson Birthday"))
+                self.assertEqual(server.company_people("Belle Clinic", "Autumn Walters"), [])

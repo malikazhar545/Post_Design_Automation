@@ -347,6 +347,7 @@ tr.sub .folder-row, tr .folder-row { margin-top: 6px; }
     <button class="tab" role="tab" id="t-history" aria-controls="v-history" aria-selected="false"><svg class="icon sm"><use href="#i-cal"/></svg>History</button>
     <button class="tab" role="tab" id="t-log" aria-controls="v-log" aria-selected="false"><svg class="icon sm"><use href="#i-term"/></svg>Live log</button>
     <button class="tab" role="tab" id="t-alerts" aria-controls="v-alerts" aria-selected="false"><svg class="icon sm"><use href="#i-bell"/></svg>Alerts <span class="badge" id="alertBadge" hidden>0</span></button>
+    <button class="tab" role="tab" id="t-molen" aria-controls="v-molen" aria-selected="false"><svg class="icon sm"><use href="#i-file"/></svg>Molen</button>
     <button class="tab" role="tab" id="t-days" aria-controls="v-days" aria-selected="false"><svg class="icon sm"><use href="#i-spark"/></svg>Days</button>
     <button class="tab" role="tab" id="t-references" aria-controls="v-references" aria-selected="false"><svg class="icon sm"><use href="#i-image"/></svg>References</button>
   </nav>
@@ -377,6 +378,28 @@ tr.sub .folder-row, tr .folder-row { margin-top: 6px; }
           <button class="btn" type="button" id="referenceReset">Use automatic latest 4</button>
         </div>
       </form>
+    </div>
+  </section>
+
+  <!-- MOLEN -->
+  <section class="view" id="v-molen" role="tabpanel" aria-labelledby="t-molen" hidden>
+    <div class="stack" style="max-width:900px">
+      <div class="card">
+        <div class="card-h"><svg class="icon"><use href="#i-file"/></svg><h2>Molen Tax — poora mahina</h2></div>
+        <form class="card-b stack" id="molenForm">
+          <p class="muted">Mahine ki Molen doc Designer mein kholo (ya link do) aur START. Har 3 posts ka set NAYI ChatGPT chat mein,
+            client ke references (D:\Molen Tax Assets\References) ka style, writer ki Visual Direction ka text, team members ki asli photos
+            (D:\Molen Tax Assets\Team Photos), Scout, asli logo. Files: <b>Downloads\Molen\&lt;Month Year&gt;</b></p>
+          <label for="molenUrl">Doc link (khaali = Designer mein khuli Molen doc)</label>
+          <input id="molenUrl" autocomplete="off" placeholder="https://docs.google.com/document/d/...">
+          <div id="molenStatus" role="status" class="muted"></div>
+          <div class="actions"><button class="btn primary" type="submit" id="molenStart"><svg class="icon sm"><use href="#i-play"/></svg>Molen month banao</button></div>
+        </form>
+      </div>
+      <div class="card">
+        <div class="card-h"><svg class="icon"><use href="#i-cal"/></svg><h2>Molen months</h2><span class="muted">poora record</span></div>
+        <div id="molenMonths"><div class="empty">Abhi koi month nahi bana</div></div>
+      </div>
     </div>
   </section>
 
@@ -570,6 +593,7 @@ tr.sub .folder-row, tr .folder-row { margin-top: 6px; }
     if (name === "history") loadHistory();
     if (name === "references") loadReferences();
     if (name === "days") loadDays();
+    if (name === "molen") loadMolen();
     if (name === "alerts") { store.set("seenAlert", alertSeq); updateBadge(); }
     if (name === "log") renderLogFull(true);
   }
@@ -737,6 +761,35 @@ tr.sub .folder-row, tr .folder-row { margin-top: 6px; }
   $("#referenceForm").addEventListener("submit", event => {event.preventDefault(); saveReferences(false);});
   $("#referenceReset").onclick = () => saveReferences(true);
 
+  /* ---------- Molen month ---------- */
+  let molenData = { months: [] };
+  async function molenAct(params, btn) {
+    if (btn) btn.disabled = true;
+    try { const r = await fetch("/api/action?" + new URLSearchParams(params), { headers: { "X-Dashboard": "1" } });
+      const j = await r.json(); if (j.message) note(j.message, j.ok); if (j.months) { molenData = j; renderMolen(); } }
+    catch { note("Server se jawab nahi aaya", false); }
+    finally { if (btn) btn.disabled = false; }
+  }
+  async function loadMolen() { try { molenData = await (await fetch("/api/molen", { cache: "no-store" })).json(); renderMolen(); } catch {} }
+  function renderMolen() {
+    $("#molenStart").disabled = !!molenData.running;
+    $("#molenStatus").textContent = molenData.running ? (molenData.molen_running ? "Molen ban raha hai — Aaj tab / Live log dekho" : "Abhi doosra kaam chal raha hai") : "";
+    const months = molenData.months || [];
+    $("#molenMonths").innerHTML = months.length ? months.map(m => {
+      const order = m.order || Object.keys(m.posts || {});
+      const items = order.map(d => { const r = (m.posts || {})[d] || {};
+        const cls = r.status === "done" ? "found" : r.status === "error" ? "bad" : "";
+        const redo = r.status ? `<button type="button" data-mredo="${esc(d)}" data-month="${esc(m.month)}" title="Dobara banao" aria-label="${esc(d)} dobara banao">${ico("refresh", "icon sm")}</button>` : "";
+        return `<span class="g-item ${cls}" title="${esc((r.topic || "") + (r.error ? " — " + r.error : ""))}">${r.status === "done" ? ico("check", "icon sm") : r.status === "error" ? ico("x", "icon sm") : ""}${esc(d)}${redo}</span>`; }).join("");
+      const done = Object.values(m.posts || {}).filter(r => r.status === "done").length;
+      return `<div class="day-job"><div class="card-b"><div class="actions"><h3>${esc(m.month)}</h3><span class="muted">${done} / ${order.length} bani · ${esc((m.at || "").slice(0, 16).replace("T", " "))}</span></div>
+        <div class="g-items" style="padding:0">${items}</div>${folderHtml(m.folder)}</div></div>`; }).join("") : `<div class="empty">Abhi koi month nahi bana</div>`;
+    $$("[data-mredo]").forEach(b => b.onclick = () => molenAct({ do: "molen_redo", month: b.dataset.month, date: b.dataset.mredo }, b));
+  }
+  $("#molenForm").onsubmit = e => { e.preventDefault(); if (!confirm("Molen ka poora mahina banaun?")) return;
+    molenAct({ do: "molen_start", url: $("#molenUrl").value.trim() }, $("#molenStart")); };
+  setInterval(() => online && !$("#v-molen").hidden && loadMolen(), 5000);
+
   /* ---------- days (Thanksgiving, Christmas...) ---------- */
   let dayData = { companies: [], jobs: [] };
   const dayCoName = line => line.split("|")[0].trim().toLowerCase().replace(/\s+/g, " ");
@@ -843,7 +896,7 @@ tr.sub .folder-row, tr .folder-row { margin-top: 6px; }
     $("#nowTime").textContent = side; $("#nowTimeLbl").textContent = sideLbl;
     prog.hidden = !(c && c.file);
     const sk = $("#nowSkip");
-    sk.hidden = !(c && c.file) || !!(c && c.day);  // day post: file skip ka button nahi
+    sk.hidden = !(c && c.file) || !!(c && c.day) || String(c && c.file || "").startsWith("MOLEN ");  // day post: file skip ka button nahi
     if (c && c.file) {
       sk.querySelector("span").textContent = s.current_skip ? "Skip wapis lao" : "Is file ko skip karo";
       sk.classList.toggle("danger", !s.current_skip);
@@ -1097,7 +1150,7 @@ tr.sub .folder-row, tr .folder-row { margin-top: 6px; }
   poll(); setInterval(poll, 2000);
   setInterval(() => lastState && renderNow(lastState), 1000);
   const urlTab = new URLSearchParams(location.search).get("tab");
-  showTab(["today", "history", "log", "alerts", "references", "days"].includes(urlTab) ? urlTab : store.get("tab", "today"));
+  showTab(["today", "history", "log", "alerts", "references", "days", "molen"].includes(urlTab) ? urlTab : store.get("tab", "today"));
 })();
 </script>
 </body>
